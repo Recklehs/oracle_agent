@@ -1,0 +1,11 @@
+.venv/
+.env
+.worktrees/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.db
+*.sqlite3
+tests/live/report/
+docs/
+.DS_Store
