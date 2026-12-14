@@ -29,13 +29,13 @@ flowchart LR
 - **조사·판정 책임 분리**: 조사 Agent([`searcher.py`](src/oracle_agent/agents/searcher.py))는 검색·원문 조회·증거 적합성 분류(`FINAL` / `PRELIMINARY` / `FORECAST` / `STALE_OR_UNDATED` / `INCONCLUSIVE`)·자기검토(`SelfReview`)까지 수행해 `EvidenceBundle`을 만들고, 판정 Agent([`resolver.py`](src/oracle_agent/agents/resolver.py))가 증거 번들을 종합해 최종 결론을 냅니다.
 - **코드 소유 실행 추적(`SearchTrace`)**: 검색 snippet만 보고 판정하거나 조회하지 않은 URL을 인용하는 환각을 막기 위해, 코드가 실제 실행한 검색어와 `web_fetch` 원문 조회 기록을 추적해 제출값과 대조합니다.
 - **불변식(Invariant) 검증**: [`models.py`](src/oracle_agent/models.py)에서 `YES`/`NO` 판정 시 같은 방향의 증거 존재를 강제하고, `ESCALATED` 시 `escalation_reason`을 필수화합니다. 판정 Agent가 `prediction_id`를 변조해도 코드가 입력값으로 보정합니다.
-- **교체형 검색 Backend & 공용 HTTP 재시도**: [`search_backends.py`](src/oracle_agent/agents/search_backends.py)의 `SearchBackend` 프로토콜로 `openai`, `gemini`, `exa`, `tavily`를 환경 변수(`ORACLE_SEARCH_BACKEND`)로 교체할 수 있으며, [`provider.py`](src/oracle_agent/agents/provider.py)에서 `429/502/503/504` 및 transport 오류를 지수 백오프로 재시도합니다.
+- **교체형 검색 Backend & 공용 HTTP 재시도**: [`search_backends.py`](src/oracle_agent/agents/search_backends.py)의 `SearchBackend` 프로토콜로 기본 검색 backend(`openai`) 외에도 비교·실험용 어댑터(`exa`, `tavily`, `gemini`)를 환경 변수(`ORACLE_SEARCH_BACKEND`)로 교체할 수 있으며, [`provider.py`](src/oracle_agent/agents/provider.py)에서 `429/502/503/504` 및 transport 오류를 지수 백오프로 재시도합니다.
 
 ### 현재 구현 상태 vs MVP 설계 로드맵
 
 | 구분 | 내용 |
 | --- | --- |
-| **구현 완료** | 입출력 DTO 및 불변식 검증([`models.py`](src/oracle_agent/models.py)), 교체형 검색 Backend 4종([`search_backends.py`](src/oracle_agent/agents/search_backends.py)), 조사 Agent + `SearchTrace` 안전 gate([`searcher.py`](src/oracle_agent/agents/searcher.py)), 판정 Agent + `resolve()` 오케스트레이션([`resolver.py`](src/oracle_agent/agents/resolver.py)), 공용 HTTP 재시도([`provider.py`](src/oracle_agent/agents/provider.py)), `just` 기반 CLI 데모([`cli.py`](src/oracle_agent/cli.py), [`justfile`](justfile)), FastAPI `/health` 엔드포인트([`app.py`](src/oracle_agent/app.py)), 오프라인 단위·통합 테스트 **110건** 및 GitHub Actions CI([`test.yml`](.github/workflows/test.yml)) |
+| **구현 완료** | 입출력 DTO 및 불변식 검증([`models.py`](src/oracle_agent/models.py)), 기본 OpenAI 검색 + 비교·교체용 검색 Backend 어댑터([`search_backends.py`](src/oracle_agent/agents/search_backends.py)), 조사 Agent + `SearchTrace` 안전 gate + 선택적 `exa_contents` fallback([`searcher.py`](src/oracle_agent/agents/searcher.py)), 판정 Agent + `resolve()` 오케스트레이션([`resolver.py`](src/oracle_agent/agents/resolver.py)), 공용 HTTP 재시도([`provider.py`](src/oracle_agent/agents/provider.py)), `just` 기반 CLI 데모([`cli.py`](src/oracle_agent/cli.py), [`justfile`](justfile)), FastAPI `/health` 엔드포인트([`app.py`](src/oracle_agent/app.py)), 오프라인 단위·통합 테스트 **110건** 및 GitHub Actions CI([`test.yml`](.github/workflows/test.yml)) |
 | **설계 완료 / 후속 예정** | `POST /v1/resolution-jobs` 비동기 작업 접수, SQLite(`db.py`) 영속화 및 서버 재시작 시 미완료 작업 복구, HMAC 서명 완료 Webhook 전달 ([`AGENTS.md`](AGENTS.md)) |
 
 ---
@@ -63,9 +63,9 @@ flowchart LR
 4. 여론조사·통계 시장은 데이터셋 식별자(조사기관·기간·문항 등)가 없으면 조사 전 모호성으로 이관한다.
 5. 공식 사건 주관자가 명확한 경우 1차 출처 하나로 승인하고, 독립 언론 2곳을 기계적으로 추가 요구하지 않는다.
 
-### 2. 검색 Backend 4종 라이브 비교
+### 2. 검색 Backend 선정을 위한 4종 라이브 비교
 
-[`search_backend_live_scenarios.py`](tests/live/search_backend_live_scenarios.py)로 `exa`, `tavily`, `openai`, `gemini` 4개 backend에 동일 질의 6종(영어 일반·한국어 일반·공식 도메인 제한·시사 3종)을 전송해 반환 건수, 응답 시간, 링크 적합성을 비교했습니다.
+예측시장 조사에 적합한 검색 backend를 선정하기 위해 [`search_backend_live_scenarios.py`](tests/live/search_backend_live_scenarios.py)로 비교 대상 4종(`exa`, `tavily`, `openai`, `gemini`)에 동일 질의 6종(영어 일반·한국어 일반·공식 도메인 제한·시사 3종)을 전송해 반환 건수, 응답 시간, 링크 적합성을 비교했습니다.
 
 **시사 3종 비교 (2026-08-13 10:13 KST 실행):**
 
@@ -79,7 +79,7 @@ flowchart LR
 
 ### 3. 웹 본문 토큰 절감 벤치마크: 본문 추출 vs Reranker 구간 선택
 
-위 시사 검색에서 수집한 62개 URL(중복 제거)을 대상으로, 현재 기준선(**A**: `markdownify` 전체 변환 + 50,000자 cut, 56 URL 합계 `853,963` 토큰) 대비 **B(trafilatura 본문 추출)** 와 **C(chunk + FlashRank `ms-marco-MultiBERT-L-12` 선택, 12,000자 budget)** 를 비교했습니다(2026-08-15 측정, `o200k_base` 토큰 기준, PDF 2건·사이트 차단 4건 제외한 **56 URL** 기준; 일시적 DNS 장애 실행은 결과에서 제외).
+위 시사 검색에서 수집한 62개 URL(중복 제거)을 대상으로, 현재 적용된 기준선(**A**: `pydantic-ai[web-fetch]`의 `markdownify` 전체 변환 + 50,000자 cut, 56 URL 합계 `853,963` 토큰) 대비 비교 대상인 **B(`trafilatura` 본문 추출)** 와 **C(chunk + `FlashRank` `ms-marco-MultiBERT-L-12` 선택, 12,000자 budget)** 를 비교했습니다(2026-08-15 측정, `o200k_base` 토큰 기준, PDF 2건·사이트 차단 4건 제외한 **56 URL** 기준; 일시적 DNS 장애 실행은 결과에서 제외).
 
 | 지표 (양쪽 본문 확보 성공 56 URL) | B: trafilatura 본문 추출 | C: FlashRank 구간 선택 |
 | --- | ---: | ---: |
@@ -91,7 +91,7 @@ flowchart LR
 | URL당 처리 시간 중앙값 | **0.011초** | 2.937초 |
 | 추가 배포물 | 없음 (경량 라이브러리) | ~150MB ONNX 모델 + 런타임 |
 
-- **한국어 실패 패턴 발견**: FlashRank 선택(C)은 영어 시나리오(Jeff Dean)에서 span 유실이 0건이었지만, 한국어 시나리오에서 `"47.75"`, `"정청래"`, `"김민석"` 등 판정 핵심 사실을 **24건 유실**했습니다(`hani.co.kr`·`edaily.co.kr`·`yna.co.kr`에서 span recall 0%). 영어 중심(MS MARCO) 학습 모델이 한국어 질의-문단 관련도를 제대로 매기지 못한 것이 원인이었으며, 본문 추출(B)을 1차 방식으로 채택하도록 결론 내렸습니다.
+- **한국어 실패 패턴 발견**: `FlashRank` 선택(C)은 영어 시나리오(Jeff Dean)에서 span 유실이 0건이었지만, 한국어 시나리오에서 `"47.75"`, `"정청래"`, `"김민석"` 등 판정 핵심 사실을 **24건 유실**했습니다(`hani.co.kr`·`edaily.co.kr`·`yna.co.kr`에서 span recall 0%). 영어 중심(MS MARCO) 학습 모델이 한국어 질의-문단 관련도를 제대로 매기지 못한 것이 원인이었으며, 본문 추출(B)을 후속 적용 방식으로 선정했습니다 *(두 후보 모두 벤치마크 비교 대상이며, 현재 런타임 코드는 기준선 `web_fetch`를 유지하고 있습니다)*.
 - 설계 및 구현 계획 문서는 [`docs/superpowers/specs/2026-08-14-codex-web-content-selection-benchmark-design.md`](docs/superpowers/specs/2026-08-14-codex-web-content-selection-benchmark-design.md)에 정리되어 있습니다.
 
 ### 4. 실모델 라이브 실행 통과율·토큰 비용 기록
@@ -115,12 +115,16 @@ flowchart LR
 
 ---
 
-## 기술 스택
+## 기술 스택 (현재 적용)
 
-- **Language & Runtime**: Python 3.12, `uv`, `just`
-- **Agent & API**: Pydantic AI (`pydantic-ai[web-fetch]`), FastAPI, Uvicorn, `httpx`, `tenacity`
-- **Search Backends**: OpenAI Web Search, Gemini Grounding, Exa, Tavily
-- **Testing & Observability**: `pytest`, Pydantic AI `TestModel` / `FunctionModel` (`ALLOW_MODEL_REQUESTS=False`), Logfire (dev/live 관측), GitHub Actions
+현재 저장소의 실행 코드(`src/oracle_agent/`)와 자동화 테스트·CI에 실제로 적용된 기술만 정리했습니다.
+
+- **Language & Tooling**: Python 3.12, `uv`, `just`
+- **Agent & LLM**: Pydantic AI (`pydantic-ai[web-fetch]`), Pydantic, OpenAI Responses API *(조사·판정 모델 및 기본 `web_search`)*, Exa `/contents` *(thin/JS 페이지 선택적 fallback)*
+- **API & HTTP**: FastAPI *(`/health` 구현)*, Uvicorn, `httpx`, `tenacity`
+- **Testing & CI**: `pytest`, Pydantic AI `TestModel` / `FunctionModel` (`ALLOW_MODEL_REQUESTS=False`), GitHub Actions *(수동 라이브 테스트 관측용 dev 의존성: Logfire)*
+
+> 검색 방식 비교용 교체 어댑터(`gemini`, `exa /search`, `tavily`), 본문 축소 벤치마크 비교 대상(`trafilatura`, `FlashRank`), 후속 로드맵 항목(`SQLite`, 비동기 작업 API, Webhook)은 기본 적용 스택에서 제외하고 위 평가·로드맵 섹션에 구분해 기록했습니다.
 
 ---
 
@@ -146,13 +150,13 @@ uv run --frozen pytest
 
 ```dotenv
 OPENAI_API_KEY=...
-# 선택: openai(기본) | gemini | exa | tavily
+# 선택: 기본값은 openai (비교용 검색 backend: gemini | exa | tavily)
 ORACLE_SEARCH_BACKEND=openai
-# 선택 검색 backend 키
+# 선택: JS 렌더링 fallback(EXA_API_KEY) 또는 비교용 검색 backend 키
 EXA_API_KEY=...
 TAVILY_API_KEY=...
 GEMINI_API_KEY=...
-# 선택: Logfire trace 전송
+# 선택: 라이브 테스트 Logfire trace 전송 (tests/live)
 LOGFIRE_TOKEN=...
 ```
 
@@ -202,7 +206,7 @@ uv run uvicorn oracle_agent.app:app --reload
 │   ├── models.py                    # InvestigationInput/Result, ResolutionJob DTO
 │   └── agents/
 │       ├── provider.py              # 공용 HTTP 재시도 transport 및 모델 팩토리
-│       ├── search_backends.py       # 교체형 검색 backend (openai/gemini/exa/tavily)
+│       ├── search_backends.py       # 기본 OpenAI 검색 및 비교용 교체형 backend (gemini/exa/tavily)
 │       ├── searcher.py              # 조사 Agent, SearchTrace 및 조사 안전 gate
 │       └── resolver.py              # 판정 Agent 및 resolve() 오케스트레이션
 └── tests/
